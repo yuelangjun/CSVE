@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>iOS CSV 编辑器 – 全局 / 行 / 列 查找&替换</title>
+<style>
+:root{
+  --bg:#f2f2f7;
+  --card:#ffffff;
+  --primary:#007aff;
+  --label:#8e8e93;
+  --text:#000000;
+  --border:#e5e5ea;
+  --radius:12px;
+  --shadow:0 4px 24px rgba(0,0,0,.08);
+  --font:-apple-system,BlinkMacSystemFont,"Helvetica Neue",Helvetica,Arial,sans-serif;
+}
+* {box-sizing:border-box;font-family:var(--font);color:var(--text)}
+body{margin:0;background:var(--bg);padding-bottom:100px}
+h1{font-size:34px;font-weight:600;text-align:center;margin:20px 0 8px;letter-spacing:.4px}
+.subtitle{text-align:center;font-size:15px;color:var(--label);margin-bottom:20px}
+.card{background:var(--card);border-radius:var(--radius);box-shadow:var(--shadow);margin:0 16px 16px;padding:16px}
+.top-bar{display:flex;gap:8px}
+.top-bar button{flex:1;height:46px;border:none;border-radius:10px;font-size:16px;font-weight:500;background:var(--primary);color:#fff;transition:background .2s}
+.top-bar button:active{background:#0051d5}
+
+/* 查找/替换栏 */
+.fr-line{display:flex;gap:8px;align-items:center;margin-top:12px}
+.fr-line select{height:38px;border:1px solid var(--border);border-radius:8px;padding:0 8px;background:#fff;font-size:13px;flex:1}
+.fr-line input{height:38px;border:1px solid var(--border);border-radius:8px;padding:0 5px;font-size:13px;flex:2}
+.fr-line button{height:38px;border:none;border-radius:8px;padding:0 16px;font-size:15px;background:var(--primary);color:#fff}
+
+/* 表格区域 */
+.table-box{max-height:50vh;overflow:auto;-webkit-overflow-scrolling:touch;background:var(--card);border-radius:var(--radius);box-shadow:var(--shadow);margin:0 16px}
+table{width:100%;border-collapse:collapse;font-size:15px}
+th,td{padding:10px 12px;border-bottom:1px solid var(--border);white-space:nowrap;position:relative}
+th{position:sticky;top:0;background:rgba(255,255,255,.82);backdrop-filter:blur(12px);font-weight:600;font-size:14px}
+input[type=text]{width:100%;border:none;background:transparent;font-size:15px;outline:none}
+tr:last-child td{border-bottom:none}
+/* 行号 */
+.row-num{cursor:pointer;color:var(--label);font-weight:600;width:34px;text-align:center}
+tr.active-row{background:#ffedd2}
+/* 高亮动画 */
+.flash{animation:flash .4s}
+@keyframes flash{0%,100%{background:transparent}50%{background:var(--primary);color:#fff}}
+
+/* 底部悬浮保存 */
+.bottom-bar{position:fixed;bottom:0;left:0;right:0;height:76px;background:rgba(255,255,255,.82);backdrop-filter:blur(12px);box-shadow:0 -2px 12px rgba(0,0,0,.06);display:flex;align-items:center;padding:0 24px}
+.bottom-bar button{width:100%;height:50px;border:none;border-radius:12px;font-size:18px;font-weight:600;background:var(--primary);color:#fff;transition:background .2s}
+.bottom-bar button:active{background:#0051d5}
+</style>
+</head>
+<body>
+
+<h1>CSV 编辑器</h1>
+<p class="subtitle">by.月狼(moolf)</p>
+
+<!-- 顶部工具 -->
+<div class="card top-bar">
+  <button onclick="uploadCSV()">上传 CSV</button>
+  <button onclick="addRow()">添加行</button>
+  <button onclick="addColumn()">添加列</button>
+</div>
+
+<!-- 查找/替换 -->
+<div class="card">
+  <div class="fr-line">
+    <select id="scope">
+      <option value="all">全局</option>
+      <option value="row">当前行</option>
+      <option value="col">列内</option>
+    </select>
+    <select id="colSel" style="display:none"></select>
+  </div>
+  <div class="fr-line">
+    <input id="findTxt" placeholder="查找内容">
+    <input id="repTxt" placeholder="替换内容(留空仅查找)">
+  </div>
+  <div class="fr-line">
+    <button onclick="findNext()">查找下一个</button>
+    <button onclick="replaceAll()">全部替换</button>
+  </div>
+</div>
+
+<!-- 表格 -->
+<div class="table-box" id="tblBox">
+  <table id="tbl">
+    <thead id="head"></thead>
+    <tbody id="body"></tbody>
+  </table>
+</div>
+
+<!-- 底部保存 -->
+<div class="bottom-bar">
+  <button onclick="saveCSV()">保存 CSV</button>
+</div>
+
+<input type="file" id="inp" accept=".csv" style="display:none" onchange="readFile(event)">
+
+<script>
+/* ---------- 基础 ---------- */
+const $ = id => document.getElementById(id);
+const head = $('head'), body = $('body'), scope = $('scope'), colSel = $('colSel'), tblBox = $('tblBox');
+let currentHit = null; // 当前查找命中单元格
+
+/* ---------- 上传 ---------- */
+function uploadCSV() { $('inp').click(); }
+function readFile(ev) {
+  const f = ev.target.files[0];
+  if (!f) return;
+  const reader = new FileReader();
+  reader.onload = e => parseCSV(e.target.result);
+  reader.readAsText(f);
+}
+function parseCSV(raw) {
+  const rows = raw.trim().split(/\r?\n/).map(r => r.split(','));
+  const [hds, ...dts] = rows;
+  
+  head.innerHTML = '<tr><th class="row-num">#</th>' + hds.map((h,i) => `<th><input value="${h}" oninput="updColSel()"></th>`).join('') + '</tr>';
+  body.innerHTML = dts.map((r,ri) => 
+    `<tr onclick="selectRow(this)"><td class="row-num">${ri+1}</td>` +
+    r.map(c => `<td><input value="${c}"></td>`).join('') + '</tr>'
+  ).join('');
+  
+  updColSel();
+  scope.onchange = () => colSel.style.display = scope.value==='col'?'block':'none';
+}
+
+/* ---------- 增删 ---------- */
+function addRow() {
+  const len = head.querySelectorAll('th').length;
+  const ri = body.children.length + 1;
+  body.insertAdjacentHTML('beforeend', 
+    `<tr onclick="selectRow(this)"><td class="row-num">${ri}</td>` + 
+    '<td><input></td>'.repeat(len-1) + '</tr>');
+}
+function addColumn() {
+  head.querySelector('tr').insertAdjacentHTML('beforeend', '<th><input value="新列" oninput="updColSel()"></th>');
+  [...body.children].forEach(tr => tr.insertAdjacentHTML('beforeend', '<td><input></td>'));
+  updColSel();
+}
+
+/* ---------- 行选中 ---------- */
+let activeRow = null;
+function selectRow(tr) {
+  if (activeRow) activeRow.classList.remove('active-row');
+  tr.classList.add('active-row');
+  activeRow = tr;
+}
+
+/* ---------- 列选择器 ---------- */
+function updColSel() {
+  colSel.innerHTML = '';
+  [...head.querySelectorAll('th input')].forEach((ip,i) => {
+    if (i===0) return; // 跳过 #
+    colSel.insertAdjacentHTML('beforeend', `<option value="${i}">${ip.value||'列'+i}</option>`);
+  });
+}
+
+/* ---------- 查找 / 替换 ---------- */
+function getTargetCells() {
+  const mode = scope.value;
+  if (mode === 'all') return [...body.querySelectorAll('td input')];
+  if (mode === 'row') return activeRow ? [...activeRow.querySelectorAll('td input')] : [];
+  if (mode === 'col') {
+    const colIdx = colSel.value;
+    return [...body.querySelectorAll(`tr td:nth-child(${+colIdx+1}) input`)];
+  }
+}
+function findNext() {
+  const findTxt = $('findTxt').value;
+  if (!findTxt) return;
+  const cells = getTargetCells();
+  let start = 0;
+  if (currentHit) {
+    start = cells.indexOf(currentHit) + 1;
+    if (start >= cells.length) start = 0;
+  }
+  for (let i = 0; i < cells.length; i++) {
+    const idx = (start + i) % cells.length;
+    const inp = cells[idx];
+    if (inp.value.includes(findTxt)) {
+      hitCell(inp); return;
+    }
+  }
+  alert('已搜索完，无更多匹配');
+}
+function replaceAll() {
+  const findTxt = $('findTxt').value, repTxt = $('repTxt').value;
+  if (!findTxt) return;
+  let cnt = 0;
+  getTargetCells().forEach(inp => {
+    if (inp.value.includes(findTxt)) {
+      inp.value = inp.value.replaceAll(findTxt, repTxt); cnt++;
+    }
+  });
+  alert(`完成，共替换 ${cnt} 处`);
+}
+function hitCell(inp) {
+  currentHit = inp;
+  inp.scrollIntoView({block:'center',behavior:'smooth'});
+  inp.classList.add('flash');
+  setTimeout(() => inp.classList.remove('flash'), 400);
+}
+
+/* ---------- 保存 ---------- */
+function saveCSV() {
+  const h = [...head.querySelectorAll('th input')].slice(1).map(i => i.value).join(',');
+  const d = [...body.children].map(tr => [...tr.querySelectorAll('td input')].map(i => i.value).join(',')).join('\n');
+  const blob = new Blob([h + '\n' + d], {type: 'text/csv;charset=utf-8'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'data.csv';
+  a.click();
+}
+
+/* ---------- 边缘回弹 ---------- */
+tblBox.addEventListener('scroll', () => {
+  const el = tblBox, maxL = el.scrollWidth - el.clientWidth, maxT = el.scrollHeight - el.clientHeight;
+  if (el.scrollLeft > maxL) el.scrollLeft = maxL;
+  if (el.scrollTop  > maxT) el.scrollTop  = maxT;
+});
+</script>
+</body>
+</html>
